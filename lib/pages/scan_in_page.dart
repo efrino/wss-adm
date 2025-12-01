@@ -23,16 +23,15 @@ class _ScanInPageState extends State<ScanInPage> {
   final _qtyController = TextEditingController();
   final _scrollController = ScrollController();
 
-  // State
   TagDataModel? _tagData;
   WssPartModel? _wssPartData;
   bool _isLoading = false;
   bool _isWssValid = false;
-  bool _showManualInput = false;
+  bool _useManualInput = false;
   bool _scannerActive = true;
 
-  // Key untuk reset scanner
-  final GlobalKey<State> _scannerKey = GlobalKey();
+  // Counter untuk force rebuild scanner
+  int _scannerRebuildKey = 0;
 
   @override
   void initState() {
@@ -48,41 +47,32 @@ class _ScanInPageState extends State<ScanInPage> {
           context,
           title: 'Belum Login',
           message: 'Silakan isi NIK di halaman Profile terlebih dahulu.',
-          onConfirm: () {
-            Navigator.pushReplacementNamed(context, '/profile');
-          },
+          onConfirm: () => Navigator.pushReplacementNamed(context, '/profile'),
         );
       });
     }
   }
 
-  /// Handler ketika barcode berhasil di-scan
   void _onBarcodeScanned(String barcode) {
-    // Vibrate feedback
     HapticFeedback.mediumImpact();
-
-    // Set text dan auto fetch
     setState(() {
       _tagController.text = barcode;
       _scannerActive = false;
     });
-
-    // Auto fetch data
-    _getTagDetail(barcode);
+    _fetchTagDetail(barcode);
   }
 
-  /// Toggle manual input mode
-  void _toggleManualInput() {
+  void _toggleInputMode() {
     setState(() {
-      _showManualInput = !_showManualInput;
-      if (_showManualInput) {
-        _scannerActive = false;
+      _useManualInput = !_useManualInput;
+      if (!_useManualInput) {
+        _scannerActive = true;
+        _scannerRebuildKey++;
       }
     });
   }
 
-  /// Step 1: Get Tag Detail
-  Future<void> _getTagDetail(String? idTagOk) async {
+  Future<void> _fetchTagDetail(String? idTagOk) async {
     final tagId = idTagOk ?? _tagController.text.trim();
     if (tagId.isEmpty) {
       ErrorDialog.show(context, message: 'ID Tag OK tidak boleh kosong');
@@ -98,15 +88,12 @@ class _ScanInPageState extends State<ScanInPage> {
 
     LoadingDialog.show(context, message: 'Mengambil data tag...');
 
-    // Get tag data from IFPD
     final tagResponse = await WssService.getTagDetail(tagId);
-
     if (!mounted) return;
 
     if (tagResponse.success && tagResponse.data != null) {
       setState(() => _tagData = tagResponse.data);
 
-      // Check if already scanned
       if (_tagData!.isAlreadyScanned) {
         LoadingDialog.hide(context);
         setState(() => _isLoading = false);
@@ -115,20 +102,15 @@ class _ScanInPageState extends State<ScanInPage> {
           context,
           title: 'Tag Sudah Di-scan',
           message:
-              'Tag ${_tagData!.idTagOk} sudah pernah di-scan pada:\n'
-              '${Helpers.formatDateTime(_tagData!.scanInDate)}\n\n'
-              'Apakah ingin scan tag lain?',
+              'Tag ${_tagData!.idTagOk} sudah pernah di-scan.\n\nScan tag lain?',
           confirmText: 'Scan Ulang',
           confirmColor: Colors.blue,
         );
 
-        if (rescan == true) {
-          _resetForm();
-        }
+        if (rescan == true) _resetForm();
         return;
       }
 
-      // Step 2: Check if part is WSS
       await _checkPartWss(_tagData!.partNumber);
     } else {
       LoadingDialog.hide(context);
@@ -136,19 +118,15 @@ class _ScanInPageState extends State<ScanInPage> {
       ErrorDialog.show(
         context,
         message: tagResponse.message,
-        onConfirm: () {
-          // Kembali ke scanner
-          _resetForm();
-        },
+        onConfirm: _resetForm,
       );
     }
   }
 
-  /// Step 2: Check if Part is WSS
   Future<void> _checkPartWss(String partNumber) async {
     final wssResponse = await WssService.checkPartWss(partNumber);
-
     if (!mounted) return;
+
     LoadingDialog.hide(context);
     setState(() => _isLoading = false);
 
@@ -159,32 +137,28 @@ class _ScanInPageState extends State<ScanInPage> {
         _qtyController.text = _tagData!.qty.toString();
       });
 
-      // Scroll ke bawah untuk menampilkan form qty
       Future.delayed(const Duration(milliseconds: 300), () {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
-        );
+        if (_scrollController.hasClients) {
+          _scrollController.animateTo(
+            _scrollController.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOut,
+          );
+        }
       });
     } else {
       setState(() => _isWssValid = false);
-
       final retry = await ConfirmDialog.show(
         context,
         title: 'Bukan Part WSS',
-        message: '${wssResponse.message}\n\nApakah ingin scan tag lain?',
+        message: '${wssResponse.message}\n\nScan tag lain?',
         confirmText: 'Scan Lagi',
         confirmColor: Colors.blue,
       );
-
-      if (retry == true) {
-        _resetForm();
-      }
+      if (retry == true) _resetForm();
     }
   }
 
-  /// Step 3: Submit Scan In
   Future<void> _submitScanIn() async {
     if (_tagData == null || _wssPartData == null || !_isWssValid) {
       ErrorDialog.show(context, message: 'Data tidak lengkap');
@@ -203,15 +177,11 @@ class _ScanInPageState extends State<ScanInPage> {
       return;
     }
 
-    // Konfirmasi sebelum submit
     final confirm = await ConfirmDialog.show(
       context,
       title: 'Konfirmasi Scan',
       message:
-          'Part: ${_tagData!.partNumber}\n'
-          'Qty: ${Helpers.formatNumber(qty)}\n'
-          'Tag: ${_tagData!.idTagOk}\n\n'
-          'Lanjutkan proses scan ?',
+          'Part: ${_tagData!.partNumber}\nQty: ${Helpers.formatNumber(qty)}\n\nLanjutkan?',
       confirmText: 'Ya, Simpan',
       confirmColor: Colors.green,
     );
@@ -219,7 +189,7 @@ class _ScanInPageState extends State<ScanInPage> {
     if (confirm != true) return;
 
     setState(() => _isLoading = true);
-    LoadingDialog.show(context, message: 'Menyimpan data...');
+    LoadingDialog.show(context, message: 'Menyimpan...');
 
     final response = await WssService.scanIn(
       partWss: _tagData!.partNumber,
@@ -234,19 +204,16 @@ class _ScanInPageState extends State<ScanInPage> {
     setState(() => _isLoading = false);
 
     if (response.success && response.data != null) {
-      final result = response.data!;
-
-      // Vibrate success
       HapticFeedback.heavyImpact();
+      final result = response.data!;
 
       await SuccessDialog.show(
         context,
-        title: 'Scan Berhasil! ✓',
+        title: 'Berhasil! ✓',
         message:
             'Part: ${result.partWss}\n'
-            'Qty Ditambahkan: ${Helpers.formatNumber(result.qtyAdded)}\n'
-            'Batch: ${result.batchNumber}\n'
-            'Stok Terbaru: ${Helpers.formatNumber(result.newStock)}',
+            'Qty: +${Helpers.formatNumber(result.qtyAdded)}\n'
+            'Stok: ${Helpers.formatNumber(result.newStock)}',
         onConfirm: _resetForm,
       );
     } else {
@@ -254,7 +221,6 @@ class _ScanInPageState extends State<ScanInPage> {
     }
   }
 
-  /// Reset form dan aktifkan scanner kembali
   void _resetForm() {
     setState(() {
       _tagController.clear();
@@ -262,16 +228,18 @@ class _ScanInPageState extends State<ScanInPage> {
       _tagData = null;
       _wssPartData = null;
       _isWssValid = false;
-      _showManualInput = false;
+      _useManualInput = false;
       _scannerActive = true;
+      _scannerRebuildKey++;
     });
 
-    // Scroll ke atas
-    _scrollController.animateTo(
-      0,
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeOut,
-    );
+    if (_scrollController.hasClients) {
+      _scrollController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOut,
+      );
+    }
   }
 
   @override
@@ -279,13 +247,13 @@ class _ScanInPageState extends State<ScanInPage> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Scan IFP WSS'),
-        elevation: 0,
+        centerTitle: true,
         actions: [
           if (_tagData != null)
             IconButton(
               icon: const Icon(Icons.refresh),
               onPressed: _resetForm,
-              tooltip: 'Scan Baru',
+              tooltip: 'Reset',
             ),
         ],
       ),
@@ -296,27 +264,27 @@ class _ScanInPageState extends State<ScanInPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Scanner Section
+            // Step 1: Scanner / Manual Input
             if (_tagData == null) ...[
-              _buildScannerSection(),
+              _buildInputSection(),
               const SizedBox(height: 16),
             ],
 
-            // Tag Info Card
+            // Step 2: Tag Info
             if (_tagData != null) ...[
-              _buildScannedTagCard(),
-              const SizedBox(height: 16),
+              _buildTagInfoCard(),
+              const SizedBox(height: 12),
             ],
 
-            // WSS Info Card
+            // Step 3: WSS Info & Submit
             if (_wssPartData != null && _isWssValid) ...[
               _buildWssInfoCard(),
-              const SizedBox(height: 16),
-              _buildQtyInputCard(),
-              const SizedBox(height: 24),
+              const SizedBox(height: 12),
+              _buildQtyCard(),
+              const SizedBox(height: 20),
               _buildSubmitButton(),
-              const SizedBox(height: 16),
-              _buildScanNewButton(),
+              const SizedBox(height: 12),
+              _buildResetButton(),
             ],
           ],
         ),
@@ -324,105 +292,132 @@ class _ScanInPageState extends State<ScanInPage> {
     );
   }
 
-  /// Scanner Section dengan toggle manual input
-  Widget _buildScannerSection() {
+  Widget _buildInputSection() {
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Header
-        Row(
-          children: [
-            Icon(Icons.qr_code_scanner, color: Colors.blue.shade700),
-            const SizedBox(width: 8),
-            const Text(
-              'Scan Tag OK',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-            ),
-            const Spacer(),
-            // Toggle Scanner/Manual
-            TextButton.icon(
-              onPressed: _toggleManualInput,
-              icon: Icon(
-                _showManualInput ? Icons.qr_code_scanner : Icons.keyboard,
-                size: 18,
+        // Toggle Header
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+          child: Row(
+            children: [
+              Icon(
+                _useManualInput ? Icons.keyboard : Icons.qr_code_scanner,
+                color: Colors.blue.shade700,
+                size: 22,
               ),
-              label: Text(_showManualInput ? 'Scan' : 'Manual'),
-            ),
-          ],
+              const SizedBox(width: 8),
+              Text(
+                _useManualInput ? 'Input Manual' : 'Scan Barcode',
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const Spacer(),
+              // Toggle Button
+              TextButton.icon(
+                onPressed: _toggleInputMode,
+                icon: Icon(
+                  _useManualInput ? Icons.qr_code_scanner : Icons.keyboard,
+                  size: 18,
+                ),
+                label: Text(
+                  _useManualInput ? 'Gunakan Kamera' : 'Input Manual',
+                  style: const TextStyle(fontSize: 13),
+                ),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
+                    side: BorderSide(color: Colors.blue.shade200),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
-        const SizedBox(height: 12),
 
-        // Scanner atau Manual Input
-        if (_showManualInput)
+        const SizedBox(height: 8),
+
+        // Content: Scanner atau Manual Input
+        if (_useManualInput)
           _buildManualInputCard()
         else
-          BarcodeScanner(
-            key: _scannerKey,
-            isActive: _scannerActive,
-            onScanned: _onBarcodeScanned,
-            onManualInput: _toggleManualInput,
+          Column(
+            children: [
+              BarcodeScanner(
+                key: ValueKey('scanner_$_scannerRebuildKey'),
+                isActive: _scannerActive,
+                onScanned: _onBarcodeScanned,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Arahkan kamera ke barcode Tag OK',
+                style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
+                textAlign: TextAlign.center,
+              ),
+            ],
           ),
       ],
     );
   }
 
-  /// Manual Input Card
   Widget _buildManualInputCard() {
     return Card(
-      elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Icon(Icons.keyboard, color: Colors.orange.shade700),
-                const SizedBox(width: 8),
-                const Text(
-                  'Input Manual',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
             Text(
-              'Gunakan jika barcode tidak terbaca (sobek/blur)',
+              'Masukkan ID Tag OK secara manual jika barcode tidak terbaca.',
               style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
             ),
             const SizedBox(height: 16),
             TextField(
               controller: _tagController,
               autofocus: true,
+              textInputAction: TextInputAction.search,
               decoration: InputDecoration(
-                labelText: 'ID Tag OK',
-                hintText: 'Masukkan ID Tag OK...',
+                hintText: 'Contoh: MAJWLD2911250100772',
                 prefixIcon: const Icon(Icons.tag),
                 suffixIcon: _tagController.text.isNotEmpty
                     ? IconButton(
-                        icon: const Icon(Icons.clear),
-                        onPressed: () => _tagController.clear(),
+                        icon: const Icon(Icons.clear, size: 20),
+                        onPressed: () {
+                          _tagController.clear();
+                          setState(() {});
+                        },
                       )
                     : null,
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                filled: true,
-                fillColor: Colors.grey.shade50,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 14,
+                ),
               ),
-              onSubmitted: (_) => _getTagDetail(null),
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => _fetchTagDetail(null),
             ),
             const SizedBox(height: 16),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
-                onPressed: _isLoading ? null : () => _getTagDetail(null),
-                icon: const Icon(Icons.search),
+                onPressed: _isLoading ? null : () => _fetchTagDetail(null),
+                icon: const Icon(Icons.search, size: 20),
                 label: const Text('Cari Tag'),
                 style: ElevatedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(10),
                   ),
                 ),
               ),
@@ -433,67 +428,63 @@ class _ScanInPageState extends State<ScanInPage> {
     );
   }
 
-  /// Card menampilkan tag yang sudah di-scan
-  Widget _buildScannedTagCard() {
+  Widget _buildTagInfoCard() {
     return Card(
-      elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: Column(
         children: [
-          // Header dengan status
+          // Header
           Container(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
               color: Colors.blue.shade50,
               borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(16),
+                top: Radius.circular(12),
               ),
             ),
             child: Row(
               children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Colors.blue.shade100,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Icon(Icons.qr_code_2, color: Colors.blue.shade700),
-                ),
-                const SizedBox(width: 12),
+                Icon(Icons.qr_code_2, color: Colors.blue.shade700, size: 24),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
+                      Text(
                         'Tag OK',
-                        style: TextStyle(fontSize: 12, color: Colors.grey),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: Colors.grey.shade600,
+                        ),
                       ),
                       Text(
                         _tagData!.idTagOk,
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
-                          fontSize: 14,
+                          fontSize: 13,
                           color: Colors.blue.shade700,
                         ),
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ],
                   ),
                 ),
                 Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
+                    horizontal: 10,
+                    vertical: 4,
                   ),
                   decoration: BoxDecoration(
                     color: Helpers.getStatusColor(_tagData!.status),
-                    borderRadius: BorderRadius.circular(20),
+                    borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
                     _tagData!.status,
                     style: const TextStyle(
                       color: Colors.white,
                       fontWeight: FontWeight.bold,
-                      fontSize: 12,
+                      fontSize: 11,
                     ),
                   ),
                 ),
@@ -501,51 +492,41 @@ class _ScanInPageState extends State<ScanInPage> {
             ),
           ),
 
-          // Detail Info
+          // Details
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(14),
             child: Column(
               children: [
-                _buildDetailRow(
-                  icon: Icons.inventory_2,
-                  label: 'Part Number',
-                  value: _tagData!.partNumber,
+                _buildInfoRow(
+                  'Part Number',
+                  _tagData!.partNumber,
                   isBold: true,
                 ),
-                const Divider(height: 20),
+                const Divider(height: 16),
                 Row(
                   children: [
                     Expanded(
-                      child: _buildDetailColumn(
-                        icon: Icons.calendar_today,
-                        label: 'Tanggal',
-                        value: Helpers.formatDate(_tagData!.date),
+                      child: _buildInfoItem(
+                        'Tanggal',
+                        Helpers.formatDate(_tagData!.date),
                       ),
                     ),
                     Expanded(
-                      child: _buildDetailColumn(
-                        icon: Icons.access_time,
-                        label: 'Shift',
-                        value: 'Shift ${_tagData!.shift}',
+                      child: _buildInfoItem(
+                        'Shift',
+                        'Shift ${_tagData!.shift}',
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
                 Row(
                   children: [
+                    Expanded(child: _buildInfoItem('Line', _tagData!.lineId)),
                     Expanded(
-                      child: _buildDetailColumn(
-                        icon: Icons.linear_scale,
-                        label: 'Line',
-                        value: _tagData!.lineId,
-                      ),
-                    ),
-                    Expanded(
-                      child: _buildDetailColumn(
-                        icon: Icons.numbers,
-                        label: 'Qty Tag',
-                        value: Helpers.formatNumber(_tagData!.qty),
+                      child: _buildInfoItem(
+                        'Qty Tag',
+                        Helpers.formatNumber(_tagData!.qty),
                       ),
                     ),
                   ],
@@ -558,133 +539,65 @@ class _ScanInPageState extends State<ScanInPage> {
     );
   }
 
-  Widget _buildDetailRow({
-    required IconData icon,
-    required String label,
-    required String value,
-    bool isBold = false,
-  }) {
-    return Row(
-      children: [
-        Icon(icon, size: 20, color: Colors.grey.shade600),
-        const SizedBox(width: 12),
-        Text('$label: ', style: TextStyle(color: Colors.grey.shade600)),
-        Expanded(
-          child: Text(
-            value,
-            style: TextStyle(
-              fontWeight: isBold ? FontWeight.bold : FontWeight.w500,
-              fontSize: isBold ? 16 : 14,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildDetailColumn({
-    required IconData icon,
-    required String label,
-    required String value,
-  }) {
-    return Row(
-      children: [
-        Icon(icon, size: 16, color: Colors.grey.shade500),
-        const SizedBox(width: 6),
-        Flexible(
-          // Tambahkan Flexible di sini
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                label,
-                style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
-              ),
-              Text(
-                value,
-                style: const TextStyle(
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
-                ),
-                overflow: TextOverflow
-                    .ellipsis, // Tambah ini untuk handle text panjang
-                maxLines: 1,
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
   Widget _buildWssInfoCard() {
     return Card(
-      elevation: 2,
+      elevation: 1,
       color: Colors.green.shade50,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
+        padding: const EdgeInsets.all(14),
+        child: Row(
           children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Colors.green.shade100,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Icon(Icons.check_circle, color: Colors.green.shade700),
-                ),
-                const SizedBox(width: 12),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Part WSS Valid ✓',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16,
-                        color: Colors.green.shade700,
-                      ),
-                    ),
-                    Text(
-                      _wssPartData!.model ?? '-',
-                      style: TextStyle(
-                        color: Colors.green.shade600,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ],
-                ),
-                const Spacer(),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    const Text('Stok Saat Ini', style: TextStyle(fontSize: 11)),
-                    Text(
-                      Helpers.formatNumber(_wssPartData!.currentStock),
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 20,
-                        color: Colors.blue.shade700,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.green.shade100,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Icon(
+                Icons.check_circle,
+                color: Colors.green.shade700,
+                size: 24,
+              ),
             ),
-            const Divider(height: 20),
-            Row(
-              children: [
-                Expanded(
-                  child: _buildWssDetail(
-                    'Customer',
-                    _wssPartData!.customer ?? '-',
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Part WSS Valid',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.green.shade700,
+                      fontSize: 14,
+                    ),
                   ),
+                  Text(
+                    '${_wssPartData!.model ?? '-'} • ${_wssPartData!.customer ?? '-'}',
+                    style: TextStyle(
+                      color: Colors.green.shade600,
+                      fontSize: 12,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  'Stok',
+                  style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
                 ),
-                Expanded(
-                  child: _buildWssDetail('Type', _wssPartData!.type ?? '-'),
+                Text(
+                  Helpers.formatNumber(_wssPartData!.currentStock),
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 18,
+                    color: Colors.blue.shade700,
+                  ),
                 ),
               ],
             ),
@@ -694,61 +607,38 @@ class _ScanInPageState extends State<ScanInPage> {
     );
   }
 
-  Widget _buildWssDetail(String label, String value) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
-        ),
-        Text(
-          value,
-          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildQtyInputCard() {
+  Widget _buildQtyCard() {
     return Card(
-      elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                Icon(Icons.add_box, color: Colors.orange.shade700),
+                Icon(Icons.add_box, color: Colors.orange.shade700, size: 20),
                 const SizedBox(width: 8),
                 const Text(
-                  'Qty Scan',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  'Qty Scan In',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            Text(
-              'Sesuaikan qty jika diperlukan',
-              style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
-            ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             TextField(
               controller: _qtyController,
               keyboardType: TextInputType.number,
               inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: InputDecoration(
-                prefixIcon: const Icon(Icons.inventory_2),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                filled: true,
-                fillColor: Colors.grey.shade50,
-              ),
-              style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
               textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold),
+              decoration: InputDecoration(
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                contentPadding: const EdgeInsets.symmetric(vertical: 16),
+              ),
             ),
           ],
         ),
@@ -758,12 +648,12 @@ class _ScanInPageState extends State<ScanInPage> {
 
   Widget _buildSubmitButton() {
     return SizedBox(
-      height: 56,
+      height: 52,
       child: ElevatedButton.icon(
         onPressed: _isLoading ? null : _submitScanIn,
-        icon: const Icon(Icons.save, size: 24),
+        icon: const Icon(Icons.save),
         label: const Text(
-          'SIMPAN SCAN IFP WSS',
+          'SIMPAN',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
         ),
         style: ElevatedButton.styleFrom(
@@ -777,15 +667,53 @@ class _ScanInPageState extends State<ScanInPage> {
     );
   }
 
-  Widget _buildScanNewButton() {
+  Widget _buildResetButton() {
     return OutlinedButton.icon(
       onPressed: _resetForm,
-      icon: const Icon(Icons.qr_code_scanner),
+      icon: const Icon(Icons.qr_code_scanner, size: 20),
       label: const Text('Scan Tag Baru'),
       style: OutlinedButton.styleFrom(
-        padding: const EdgeInsets.symmetric(vertical: 14),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
+    );
+  }
+
+  Widget _buildInfoRow(String label, String value, {bool isBold = false}) {
+    return Row(
+      children: [
+        Text(
+          '$label: ',
+          style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
+        ),
+        Expanded(
+          child: Text(
+            value,
+            style: TextStyle(
+              fontWeight: isBold ? FontWeight.bold : FontWeight.w500,
+              fontSize: isBold ? 15 : 13,
+            ),
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildInfoItem(String label, String value) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
+        ),
+        Text(
+          value,
+          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+          overflow: TextOverflow.ellipsis,
+        ),
+      ],
     );
   }
 

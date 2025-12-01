@@ -75,7 +75,7 @@ class ApiService {
             );
           } else {
             return ApiResponse.error(
-              jsonData['message']?.toString() ?? 'Gagal',
+              jsonData['message']?.toString() ?? 'Gagal : $response',
               statusCode: response.statusCode,
               errors: jsonData['errors'] != null
                   ? List<String>.from(jsonData['errors'])

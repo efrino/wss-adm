@@ -3,13 +3,11 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 class BarcodeScanner extends StatefulWidget {
   final Function(String) onScanned;
-  final VoidCallback? onManualInput;
   final bool isActive;
 
   const BarcodeScanner({
     super.key,
     required this.onScanned,
-    this.onManualInput,
     this.isActive = true,
   });
 
@@ -17,16 +15,37 @@ class BarcodeScanner extends StatefulWidget {
   State<BarcodeScanner> createState() => _BarcodeScannerState();
 }
 
-class _BarcodeScannerState extends State<BarcodeScanner> {
-  MobileScannerController? _controller;
+class _BarcodeScannerState extends State<BarcodeScanner>
+    with WidgetsBindingObserver {
+  late MobileScannerController _controller;
   bool _isFlashOn = false;
-  bool _isFrontCamera = false;
   bool _hasScanned = false;
+  bool _isControllerInitialized = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initController();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_isControllerInitialized) return;
+
+    switch (state) {
+      case AppLifecycleState.resumed:
+        if (widget.isActive && !_hasScanned) {
+          _safeStart();
+        }
+        break;
+      case AppLifecycleState.paused:
+      case AppLifecycleState.inactive:
+        _safeStop();
+        break;
+      default:
+        break;
+    }
   }
 
   void _initController() {
@@ -36,48 +55,76 @@ class _BarcodeScannerState extends State<BarcodeScanner> {
       detectionSpeed: DetectionSpeed.normal,
       detectionTimeoutMs: 500,
     );
+    _isControllerInitialized = true;
   }
 
   @override
   void didUpdateWidget(BarcodeScanner oldWidget) {
     super.didUpdateWidget(oldWidget);
+
     if (widget.isActive && !oldWidget.isActive) {
       _resetScanner();
+    } else if (!widget.isActive && oldWidget.isActive) {
+      _safeStop();
     }
   }
 
-  void _resetScanner() {
-    setState(() {
-      _hasScanned = false;
-    });
-    _controller?.start();
+  Future<void> _resetScanner() async {
+    if (!mounted || !_isControllerInitialized) return;
+
+    setState(() => _hasScanned = false);
+    await Future.delayed(const Duration(milliseconds: 100));
+    if (mounted) _safeStart();
+  }
+
+  Future<void> _safeStart() async {
+    if (!_isControllerInitialized) return;
+    try {
+      await _controller.start();
+    } catch (e) {
+      debugPrint('Error starting scanner: $e');
+    }
+  }
+
+  Future<void> _safeStop() async {
+    if (!_isControllerInitialized) return;
+    try {
+      await _controller.stop();
+    } catch (e) {
+      debugPrint('Error stopping scanner: $e');
+    }
   }
 
   void _toggleFlash() async {
-    await _controller?.toggleTorch();
-    setState(() {
-      _isFlashOn = !_isFlashOn;
-    });
+    if (!_isControllerInitialized) return;
+    try {
+      await _controller.toggleTorch();
+      if (mounted) {
+        setState(() => _isFlashOn = !_isFlashOn);
+      }
+    } catch (e) {
+      debugPrint('Error toggling flash: $e');
+    }
   }
 
-  void _switchCamera() async {
-    await _controller?.switchCamera();
-    setState(() {
-      _isFrontCamera = !_isFrontCamera;
-    });
+  Future<void> _manualRestart() async {
+    if (!mounted || !_isControllerInitialized) return;
+
+    setState(() => _hasScanned = false);
+    await _safeStop();
+    await Future.delayed(const Duration(milliseconds: 200));
+    if (mounted) await _safeStart();
   }
 
   void _onDetect(BarcodeCapture capture) {
-    if (_hasScanned || !widget.isActive) return;
+    if (_hasScanned || !widget.isActive || !mounted) return;
 
     final List<Barcode> barcodes = capture.barcodes;
     if (barcodes.isNotEmpty) {
       final String? code = barcodes.first.rawValue;
       if (code != null && code.isNotEmpty) {
-        setState(() {
-          _hasScanned = true;
-        });
-        _controller?.stop();
+        setState(() => _hasScanned = true);
+        _safeStop();
         widget.onScanned(code);
       }
     }
@@ -88,107 +135,68 @@ class _BarcodeScannerState extends State<BarcodeScanner> {
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.1),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        border: Border.all(color: Colors.grey.shade300, width: 1),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(16),
         child: Stack(
           children: [
             // Scanner View
-            // Scanner View
             SizedBox(
-              height: 300,
-              child: MobileScanner(
-                controller: _controller,
-                onDetect: _onDetect,
-                errorBuilder: (_, error) => _buildErrorWidget(error),
-              ),
+              height: 280,
+              width: double.infinity,
+              child: _isControllerInitialized
+                  ? MobileScanner(
+                      controller: _controller,
+                      onDetect: _onDetect,
+                      errorBuilder: (_, error) => _buildErrorWidget(error),
+                    )
+                  : _buildLoadingWidget(),
             ),
 
-            // Overlay dengan scan area
-            Positioned.fill(child: _buildScanOverlay()),
+            // Scan Frame Overlay
+            Positioned.fill(child: CustomPaint(painter: ScanFramePainter())),
 
-            // Top Controls
+            // Top Controls - Flash & Refresh
             Positioned(
-              top: 12,
-              left: 12,
-              right: 12,
+              top: 8,
+              left: 8,
+              right: 8,
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  // Flash Button
                   _buildControlButton(
                     icon: _isFlashOn ? Icons.flash_on : Icons.flash_off,
                     onTap: _toggleFlash,
                     isActive: _isFlashOn,
+                    tooltip: 'Flash',
                   ),
-                  // Camera Switch Button
                   _buildControlButton(
-                    icon: Icons.cameraswitch,
-                    onTap: _switchCamera,
+                    icon: Icons.refresh,
+                    onTap: _manualRestart,
+                    tooltip: 'Refresh',
                   ),
                 ],
               ),
             ),
 
-            // Bottom Hint
-            Positioned(
-              bottom: 12,
-              left: 12,
-              right: 12,
-              child: Column(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Text(
-                      _hasScanned
-                          ? '✓ Barcode terdeteksi!'
-                          : 'Arahkan kamera ke barcode Tag OK',
-                      style: const TextStyle(color: Colors.white, fontSize: 13),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  // Manual Input Button
-                  if (widget.onManualInput != null)
-                    TextButton.icon(
-                      onPressed: widget.onManualInput,
-                      icon: const Icon(
-                        Icons.keyboard,
-                        size: 18,
-                        color: Colors.white70,
-                      ),
-                      label: const Text(
-                        'Input Manual',
-                        style: TextStyle(color: Colors.white70, fontSize: 12),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-
-            // Scanned indicator
+            // Success Overlay
             if (_hasScanned)
               Positioned.fill(
                 child: Container(
-                  color: Colors.green.withOpacity(0.3),
-                  child: const Center(
-                    child: Icon(
-                      Icons.check_circle,
-                      color: Colors.white,
-                      size: 80,
+                  color: Colors.green.withOpacity(0.4),
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(50),
+                      ),
+                      child: const Icon(
+                        Icons.check,
+                        color: Colors.green,
+                        size: 40,
+                      ),
                     ),
                   ),
                 ),
@@ -199,24 +207,43 @@ class _BarcodeScannerState extends State<BarcodeScanner> {
     );
   }
 
-  Widget _buildScanOverlay() {
-    return CustomPaint(painter: ScanOverlayPainter());
+  Widget _buildLoadingWidget() {
+    return Container(
+      color: Colors.black87,
+      child: const Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            CircularProgressIndicator(color: Colors.white),
+            SizedBox(height: 16),
+            Text(
+              'Memuat kamera...',
+              style: TextStyle(color: Colors.white70, fontSize: 14),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _buildControlButton({
     required IconData icon,
     required VoidCallback onTap,
     bool isActive = false,
+    String? tooltip,
   }) {
-    return Material(
-      color: isActive ? Colors.amber : Colors.black45,
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        onTap: onTap,
+    return Tooltip(
+      message: tooltip ?? '',
+      child: Material(
+        color: isActive ? Colors.amber : Colors.black54,
         borderRadius: BorderRadius.circular(8),
-        child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: Icon(icon, color: Colors.white, size: 24),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(8),
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Icon(icon, color: Colors.white, size: 22),
+          ),
         ),
       ),
     );
@@ -224,26 +251,31 @@ class _BarcodeScannerState extends State<BarcodeScanner> {
 
   Widget _buildErrorWidget(MobileScannerException error) {
     return Container(
-      height: 300,
       color: Colors.grey.shade900,
+      padding: const EdgeInsets.all(24),
       child: Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.error_outline, color: Colors.red.shade400, size: 48),
+            Icon(Icons.videocam_off, color: Colors.red.shade300, size: 48),
             const SizedBox(height: 16),
             Text(
               _getErrorMessage(error),
-              style: const TextStyle(color: Colors.white70),
+              style: const TextStyle(color: Colors.white70, fontSize: 14),
               textAlign: TextAlign.center,
             ),
-            const SizedBox(height: 16),
-            if (widget.onManualInput != null)
-              ElevatedButton.icon(
-                onPressed: widget.onManualInput,
-                icon: const Icon(Icons.keyboard),
-                label: const Text('Gunakan Input Manual'),
+            const SizedBox(height: 20),
+            OutlinedButton.icon(
+              onPressed: _manualRestart,
+              icon: const Icon(Icons.refresh, color: Colors.white70),
+              label: const Text(
+                'Coba Lagi',
+                style: TextStyle(color: Colors.white70),
               ),
+              style: OutlinedButton.styleFrom(
+                side: const BorderSide(color: Colors.white38),
+              ),
+            ),
           ],
         ),
       ),
@@ -253,110 +285,86 @@ class _BarcodeScannerState extends State<BarcodeScanner> {
   String _getErrorMessage(MobileScannerException error) {
     switch (error.errorCode) {
       case MobileScannerErrorCode.permissionDenied:
-        return 'Izin kamera ditolak.\nBerikan izin di pengaturan.';
+        return 'Izin kamera ditolak.\nBuka pengaturan untuk mengizinkan.';
       case MobileScannerErrorCode.unsupported:
-        return 'Kamera tidak didukung.';
+        return 'Perangkat tidak mendukung kamera.';
       default:
-        return 'Gagal membuka kamera.\n${error.errorDetails?.message ?? ''}';
+        return 'Gagal membuka kamera.';
     }
   }
 
   @override
   void dispose() {
-    _controller?.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    _isControllerInitialized = false;
+    _controller.dispose();
     super.dispose();
   }
 }
 
-// Custom painter untuk overlay scan area
-class ScanOverlayPainter extends CustomPainter {
+/// Custom painter untuk frame scan area
+class ScanFramePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Colors.black45
-      ..style = PaintingStyle.fill;
+    // Scan area di tengah
+    const scanSize = 200.0;
+    final left = (size.width - scanSize) / 2;
+    final top = (size.height - scanSize) / 2;
+    final scanRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(left, top, scanSize, scanSize),
+      const Radius.circular(12),
+    );
 
-    // Ukuran scan area
-    const scanAreaSize = 220.0;
-    final left = (size.width - scanAreaSize) / 2;
-    final top = (size.height - scanAreaSize) / 2;
-    final scanRect = Rect.fromLTWH(left, top, scanAreaSize, scanAreaSize);
-
-    // Path untuk area gelap di luar scan area
+    // Semi-transparent overlay di luar scan area
+    final overlayPaint = Paint()..color = Colors.black.withOpacity(0.5);
     final path = Path()
       ..addRect(Rect.fromLTWH(0, 0, size.width, size.height))
-      ..addRRect(RRect.fromRectAndRadius(scanRect, const Radius.circular(12)))
+      ..addRRect(scanRect)
       ..fillType = PathFillType.evenOdd;
-
-    canvas.drawPath(path, paint);
+    canvas.drawPath(path, overlayPaint);
 
     // Border scan area
     final borderPaint = Paint()
-      ..color = Colors.blue
+      ..color = Colors.white
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3;
-
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(scanRect, const Radius.circular(12)),
-      borderPaint,
-    );
+      ..strokeWidth = 2;
+    canvas.drawRRect(scanRect, borderPaint);
 
     // Corner accents
     final cornerPaint = Paint()
       ..color = Colors.blue
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 5
+      ..strokeWidth = 4
       ..strokeCap = StrokeCap.round;
 
-    const cornerLength = 30.0;
+    const len = 25.0;
+    final corners = [
+      // Top-left
+      [Offset(left, top + len), Offset(left, top), Offset(left + len, top)],
+      // Top-right
+      [
+        Offset(left + scanSize - len, top),
+        Offset(left + scanSize, top),
+        Offset(left + scanSize, top + len),
+      ],
+      // Bottom-left
+      [
+        Offset(left, top + scanSize - len),
+        Offset(left, top + scanSize),
+        Offset(left + len, top + scanSize),
+      ],
+      // Bottom-right
+      [
+        Offset(left + scanSize - len, top + scanSize),
+        Offset(left + scanSize, top + scanSize),
+        Offset(left + scanSize, top + scanSize - len),
+      ],
+    ];
 
-    // Top-left
-    canvas.drawLine(
-      Offset(left, top + cornerLength),
-      Offset(left, top),
-      cornerPaint,
-    );
-    canvas.drawLine(
-      Offset(left, top),
-      Offset(left + cornerLength, top),
-      cornerPaint,
-    );
-
-    // Top-right
-    canvas.drawLine(
-      Offset(left + scanAreaSize - cornerLength, top),
-      Offset(left + scanAreaSize, top),
-      cornerPaint,
-    );
-    canvas.drawLine(
-      Offset(left + scanAreaSize, top),
-      Offset(left + scanAreaSize, top + cornerLength),
-      cornerPaint,
-    );
-
-    // Bottom-left
-    canvas.drawLine(
-      Offset(left, top + scanAreaSize - cornerLength),
-      Offset(left, top + scanAreaSize),
-      cornerPaint,
-    );
-    canvas.drawLine(
-      Offset(left, top + scanAreaSize),
-      Offset(left + cornerLength, top + scanAreaSize),
-      cornerPaint,
-    );
-
-    // Bottom-right
-    canvas.drawLine(
-      Offset(left + scanAreaSize - cornerLength, top + scanAreaSize),
-      Offset(left + scanAreaSize, top + scanAreaSize),
-      cornerPaint,
-    );
-    canvas.drawLine(
-      Offset(left + scanAreaSize, top + scanAreaSize - cornerLength),
-      Offset(left + scanAreaSize, top + scanAreaSize),
-      cornerPaint,
-    );
+    for (var corner in corners) {
+      canvas.drawLine(corner[0], corner[1], cornerPaint);
+      canvas.drawLine(corner[1], corner[2], cornerPaint);
+    }
   }
 
   @override
